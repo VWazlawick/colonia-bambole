@@ -818,3 +818,213 @@ grant execute on function public.valor_diarias(text, int)          to anon, auth
 grant execute on function public.turmas_disponiveis(text)          to anon, authenticated;
 grant execute on function public.criar_inscricao(jsonb)            to anon, authenticated;
 grant execute on function public.consultar_inscricao(bigint, text) to anon, authenticated;
+
+-- =====================================================================
+-- LINKS ESPECIAIS: Personal Kids e Escola Betesda (08/12/2026)
+-- Somente PIX, sem diárias. Links: ?lote=personal e ?lote=betesda
+-- ordem 0: nunca viram o lote padrão do site (lote_atual pega a maior ordem).
+-- =====================================================================
+alter table public.lotes add column if not exists aceita_cartao boolean not null default true;
+
+insert into public.lotes (id, nome, titulo, abre_em, fecha_em, vagas, ordem, aceita_cartao) values
+  ('personal-1x', 'Personal Kids 1x', '9ª Edição · Alunos Personal Kids', null, null, null, 0, false),
+  ('personal-2x', 'Personal Kids 2x', '9ª Edição · Alunos Personal Kids', null, null, null, 0, false),
+  ('betesda',     'Escola Betesda',   '9ª Edição · Alunos Escola Betesda', null, null, null, 0, false)
+on conflict (id) do nothing;
+
+insert into public.precos (lote, turma, valor) values
+  ('personal-1x', 'semana1', 350), ('personal-1x', 'semana2', 350), ('personal-1x', '2semanas', 720),
+  ('personal-2x', 'semana1', 320), ('personal-2x', 'semana2', 320), ('personal-2x', '2semanas', 700),
+  ('betesda',     'semana1', 380), ('betesda',     'semana2', 380), ('betesda',     '2semanas', 700)
+on conflict (lote, turma) do nothing;
+
+create or replace function public.turmas_disponiveis(p_lote text default null)
+returns table (
+  id text, nome text, valor numeric, restantes int, restantes_geral int,
+  data_inicio date, idade_min int, idade_max int, aceita_cartao boolean,
+  lote text, lote_nome text, lote_titulo text, lote_aberto boolean, abre_em timestamptz, fecha_em timestamptz,
+  tipo text, valor_cartao numeric, entrada_pix numeric
+)
+language sql stable security definer set search_path = public
+as $$
+  with l as (
+    select lt.*,
+           case when lt.vagas is null then null
+                else greatest(lt.vagas - (select count(*) from public.inscricoes i where i.lote = lt.id and not i.cancelada), 0) end as livre,
+           (lt.abre_em is null or lt.abre_em <= now()) and (lt.fecha_em is null or now() < lt.fecha_em) as aberto
+    from public.lotes lt
+    where lt.id = coalesce(nullif(p_lote, ''), public.lote_atual())
+  ),
+  c as (select data_inicio, idade_min, idade_max from public.configuracao where id = 1)
+  select t.id, t.nome, pr.valor,
+         case
+           when t.vagas is null and l.livre is null then null
+           else greatest(least(
+                  coalesce(t.vagas - (select count(*) from public.inscricoes i where i.turma = t.id and not i.cancelada), 2147483647),
+                  coalesce(l.livre, 2147483647)), 0)
+         end::int,
+         l.livre::int,
+         c.data_inicio, c.idade_min, c.idade_max, t.aceita_cartao and l.aceita_cartao,
+         l.id, l.nome, l.titulo, l.aberto, l.abre_em, l.fecha_em,
+         t.tipo, coalesce(pr.valor_cartao, pr.valor), pr.entrada_pix
+  from public.turmas t
+  join public.precos pr on pr.turma = t.id
+  join l on l.id = pr.lote
+  cross join c
+  where t.ativa
+  order by t.ordem, t.nome;
+$$;
+
+create or replace function public.criar_inscricao(dados jsonb)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_turma    public.turmas%rowtype;
+  v_lote     public.lotes%rowtype;
+  v_preco    public.precos%rowtype;
+  v_cfg      public.configuracao%rowtype;
+  v_valor    numeric;
+  v_entrada  numeric;
+  v_dias     date[];
+  v_nasc     date;
+  v_idade    int;
+  v_tel      text := regexp_replace(coalesce(dados->>'responsavel_telefone', ''), '\D', '', 'g');
+  v_forma    text := dados->>'forma_pagamento';
+  v_comp     text := coalesce(dados->>'comprovante', '');
+  v_id       bigint;
+begin
+  if coalesce(trim(dados->>'aluno_nome'), '') = '' then
+    raise exception 'Preencha o campo: nome do aluno.';
+  end if;
+  if coalesce(dados->>'aluno_nascimento', '') !~ '^\d{4}-\d{2}-\d{2}$' then
+    raise exception 'Preencha o campo: data de nascimento.';
+  end if;
+  if coalesce(trim(dados->>'responsavel_nome'), '') = '' then
+    raise exception 'Preencha o campo: nome do responsável.';
+  end if;
+  if length(v_tel) not between 10 and 13 then
+    raise exception 'Telefone inválido (inclua o DDD).';
+  end if;
+  if v_forma is null or v_forma not in ('PIX', 'Cartão') then
+    raise exception 'Escolha a forma de pagamento.';
+  end if;
+  if coalesce((dados->>'consentimento')::boolean, false) is not true then
+    raise exception 'Para concluir, o responsável legal precisa aceitar o Aviso de Privacidade.';
+  end if;
+
+  -- trava o lote: serializa inscrições simultâneas para não estourar o limite de vagas
+  select * into v_lote from public.lotes where id = coalesce(nullif(dados->>'lote', ''), 'pre-venda') for update;
+  if not found then
+    raise exception 'Período de inscrição inválido.';
+  end if;
+  if v_lote.abre_em is not null and now() < v_lote.abre_em then
+    raise exception 'As inscrições (%) abrem em %.', v_lote.nome,
+      to_char(v_lote.abre_em at time zone 'America/Sao_Paulo', 'DD/MM "às" HH24"h"MI');
+  end if;
+  if v_lote.fecha_em is not null and now() >= v_lote.fecha_em then
+    raise exception 'A % foi encerrada. Atualize a página para ver as inscrições abertas.', lower(v_lote.nome);
+  end if;
+
+  select * into v_cfg from public.configuracao where id = 1;
+  v_nasc  := (dados->>'aluno_nascimento')::date;
+  v_idade := extract(year from age(v_cfg.data_inicio, v_nasc))::int;
+  if v_idade < v_cfg.idade_min or v_idade > v_cfg.idade_max then
+    raise exception 'A colônia é para crianças de % a % anos (idade em %).',
+      v_cfg.idade_min, v_cfg.idade_max, to_char(v_cfg.data_inicio, 'DD/MM/YYYY');
+  end if;
+
+  select * into v_turma from public.turmas where id = dados->>'turma' and ativa;
+  if not found then
+    raise exception 'Escolha uma turma válida.';
+  end if;
+  if v_forma = 'Cartão' and not v_turma.aceita_cartao then
+    raise exception 'Pagamento com cartão só para o pacote de 2 semanas. Para 1 semana ou diárias, pague via PIX.';
+  end if;
+  if v_forma = 'Cartão' and not v_lote.aceita_cartao then
+    raise exception 'Nesta condição especial o pagamento é somente via PIX.';
+  end if;
+  select * into v_preco from public.precos where lote = v_lote.id and turma = v_turma.id;
+  if not found then
+    raise exception 'Essa opção não está disponível neste período.';
+  end if;
+
+  -- Valor: diárias = dias escolhidos x preço da faixa; pacote = preço do lote (no cartão, preço do cartão)
+  if v_turma.tipo = 'diarias' then
+    select array_agg(distinct d order by d) into v_dias
+    from jsonb_array_elements_text(coalesce(dados->'dias', '[]'::jsonb)) as e(d_txt)
+    cross join lateral (select e.d_txt::date as d) x;
+    if v_dias is null or cardinality(v_dias) = 0 then
+      raise exception 'Escolha pelo menos um dia.';
+    end if;
+    if exists (select 1 from unnest(v_dias) d where d not in (select data from public.dias_colonia)) then
+      raise exception 'Algum dia escolhido não faz parte da colônia.';
+    end if;
+    v_valor := public.valor_diarias(v_lote.id, cardinality(v_dias));
+    if v_valor is null then
+      raise exception 'Diárias não disponíveis neste período.';
+    end if;
+  elsif v_forma = 'Cartão' then
+    v_valor   := coalesce(v_preco.valor_cartao, v_preco.valor);
+    v_entrada := v_preco.entrada_pix;
+  else
+    v_valor := v_preco.valor;
+  end if;
+
+  -- PIX (valor total) ou entrada no PIX do cartão: comprovante obrigatório
+  if (v_forma = 'PIX' or v_entrada is not null) and not public.comprovante_valido(v_comp) then
+    raise exception 'Anexe o comprovante do PIX.';
+  end if;
+
+  if v_lote.vagas is not null
+     and (select count(*) from public.inscricoes where lote = v_lote.id and not cancelada) >= v_lote.vagas then
+    raise exception 'As vagas da % esgotaram.', lower(v_lote.nome);
+  end if;
+  if v_turma.vagas is not null
+     and (select count(*) from public.inscricoes where turma = v_turma.id and not cancelada) >= v_turma.vagas then
+    raise exception 'Essa turma está lotada.';
+  end if;
+
+  insert into public.inscricoes (
+    aluno_nome, aluno_nascimento, aluno_escola, aluno_saude,
+    responsavel_nome, responsavel_cpf, responsavel_telefone, responsavel_email,
+    contato_emergencia, turma, valor, autoriza_imagem, consentimento_em, versao_aviso, forma_pagamento, lote, dias
+  ) values (
+    left(trim(dados->>'aluno_nome'), 150),
+    v_nasc,
+    nullif(left(trim(coalesce(dados->>'aluno_escola', '')), 150), ''),
+    nullif(left(trim(coalesce(dados->>'aluno_saude', '')), 1000), ''),
+    left(trim(dados->>'responsavel_nome'), 150),
+    nullif(left(regexp_replace(coalesce(dados->>'responsavel_cpf', ''), '\D', '', 'g'), 11), ''),
+    v_tel,
+    nullif(left(trim(coalesce(dados->>'responsavel_email', '')), 150), ''),
+    nullif(left(trim(coalesce(dados->>'contato_emergencia', '')), 200), ''),
+    v_turma.id,
+    v_valor,
+    coalesce((dados->>'autoriza_imagem')::boolean, false),
+    now(),
+    left(coalesce(dados->>'versao_aviso', ''), 20),
+    v_forma,
+    v_lote.id,
+    v_dias
+  ) returning id into v_id;
+
+  if v_forma = 'PIX' or v_entrada is not null then
+    insert into public.pagamentos (inscricao_id, valor, forma, data_pagamento, observacao, informado_por, confirmado, comprovante)
+    values (v_id, coalesce(v_entrada, v_valor), 'PIX', (now() at time zone 'America/Sao_Paulo')::date,
+            case when v_entrada is not null then 'Entrada no PIX' end, 'responsavel', true, v_comp);
+  end if;
+
+  return jsonb_build_object(
+    'id', v_id,
+    'aluno_nome', trim(dados->>'aluno_nome'),
+    'turma_nome', v_turma.nome,
+    'valor', v_valor,
+    'entrada_pix', v_entrada,
+    'dias', to_jsonb(v_dias),
+    'forma_pagamento', v_forma,
+    'lote', v_lote.id,
+    'responsavel_telefone', v_tel
+  );
+end;
+$$;

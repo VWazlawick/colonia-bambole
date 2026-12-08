@@ -35,6 +35,15 @@ pode continuar usando o arquivo antigo (o GitHub Pages guarda cache por até 10 
 - O endereço principal mostra sozinho o lote em vigor. `?lote=normal` (ou `?lote=pre-venda`) abre um lote específico; antes de abrir, mostra a data e bloqueia o envio.
 - Diárias: os 10 dias úteis da colônia (tabela `dias_colonia`); somente PIX.
 
+## Links especiais (somente PIX, sem diárias)
+| Link | 1 semana | 2 semanas |
+|---|---|---|
+| [`?lote=personal`](https://vwazlawick.github.io/colonia-bambole/?lote=personal), 1 aula por semana | R$ 350 | R$ 720 |
+| [`?lote=personal`](https://vwazlawick.github.io/colonia-bambole/?lote=personal), 2 aulas por semana | R$ 320 | R$ 700 |
+| [`?lote=betesda`](https://vwazlawick.github.io/colonia-bambole/?lote=betesda) | R$ 380 | R$ 700 |
+
+O sistema não confere se a criança é mesmo aluna: no painel, filtre pelo lote (*Personal Kids 1x*, *Personal Kids 2x*, *Escola Betesda*) e confira. Sem cartão: coluna `lotes.aceita_cartao`.
+
 ## Pagamento
 - **PIX:** o responsável paga e anexa o comprovante (foto ou PDF, até 5 MB) na própria inscrição — sem comprovante, a inscrição não é aceita. Com o comprovante, o pagamento **já entra confirmado** e a inscrição fica *Pago*. O comprovante continua disponível no painel (📎); se algum for inválido, exclua aquele pagamento e a inscrição volta a ficar em aberto.
 - **Cartão:** só no pacote de **2 semanas** (1 semana e diárias: somente PIX — regra no banco, coluna `turmas.aceita_cartao`). Na venda normal, a entrada de R$ 430 é paga no PIX com comprovante na própria inscrição (`precos.entrada_pix`). A inscrição fica *Contato pendente* até o cartão ser pago e o responsável é orientado a chamar a equipe no WhatsApp. Depois de receber, no painel: filtre **Contato pendente** → abra a inscrição → **✔ Recebido no crédito** (ou **no débito**). A inscrição passa para *Pago*.

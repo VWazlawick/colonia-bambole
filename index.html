@@ -54,6 +54,15 @@
         </div>
 
         <h3>Turma</h3>
+        <!-- Link ?lote=personal: o preço depende de quantas aulas o aluno faz -->
+        <div id="bloco-aulas" class="oculto" style="margin-bottom:14px">
+          <label>Quantas aulas por semana o aluno faz no Personal Kids? *</label>
+          <select id="aulas">
+            <option value="">Selecione...</option>
+            <option value="personal-1x">1 aula por semana</option>
+            <option value="personal-2x">2 aulas por semana</option>
+          </select>
+        </div>
         <select name="turma" id="turma" required><option value="">Carregando turmas...</option></select>
 
         <!-- Diárias: aparece só quando a opção "Diárias" é escolhida -->
@@ -346,7 +355,11 @@
   }
 
   // Lote: ?lote=normal abre um lote específico; sem parâmetro, o banco escolhe o lote em vigor.
-  const lotePedido = new URLSearchParams(location.search).get('lote') || null;
+  // Links especiais: ?lote=betesda e ?lote=personal (o preço do Personal sai da escolha de aulas).
+  const loteDaUrl = new URLSearchParams(location.search).get('lote') || null;
+  const linkPersonal = loteDaUrl === 'personal';
+  let lotePedido = linkPersonal ? null : loteDaUrl;
+  let precoCheio = {};      // preço normal de cada turma, para mostrar "de R$ X por R$ Y"
   let loteAtual = null;
   let timerLote = null;
 
@@ -356,7 +369,22 @@
 
   async function carregarTurmas() {
     try {
-      const turmas = await rpc('turmas_disponiveis', { p_lote: lotePedido });
+      if (linkPersonal && !lotePedido) {
+        turmasPorId = {};
+        $('#turma').innerHTML = '<option value="">Escolha primeiro quantas aulas por semana</option>';
+        $('#edicao').textContent = '9ª Edição · Alunos Personal Kids';
+        $('#nota-pagamento').innerHTML = '💡 <strong>Pagamento somente via PIX.</strong>';
+        $('#opcao-cartao').classList.add('oculto');
+        atualizarPagamento();
+        return;
+      }
+      const pedido = lotePedido;
+      const turmas = await rpc('turmas_disponiveis', { p_lote: pedido });
+      if (pedido !== lotePedido) return;   // a escolha mudou enquanto carregava
+      if (linkPersonal && !Object.keys(precoCheio).length) {
+        const { data } = await sb.from('precos').select('turma, valor').eq('lote', 'normal');
+        precoCheio = Object.fromEntries((data || []).map((p) => [p.turma, p.valor]));
+      }
       turmasPorId = Object.fromEntries(turmas.map((t) => [t.id, t]));
       if (!turmas.length) return;
       const g = turmas[0];
@@ -378,7 +406,9 @@
       const sel = $('#turma'), atual = sel.value;
       const rotulo = (t) => t.tipo === 'diarias'
         ? `${esc(t.nome)} — escolha os dias (a partir de ${brl(Math.min(...faixasDiaria.map((x) => x.valor_dia)))}/dia)`
-        : `${esc(t.nome)} — ${brl(t.valor)}`;
+        : linkPersonal && precoCheio[t.id]
+          ? `${esc(t.nome)} — de ${brl(precoCheio[t.id])} por ${brl(t.valor)}`
+          : `${esc(t.nome)} — ${brl(t.valor)}`;
       sel.innerHTML = '<option value="">Selecione...</option>' + turmas
         .map((t) => `<option value="${esc(t.id)}" ${temVaga(t.restantes) ? '' : 'disabled'}>${rotulo(t)}${temVaga(t.restantes) ? '' : ' (ESGOTADA)'}</option>`)
         .join('');
@@ -387,9 +417,11 @@
 
       // Aviso das formas de pagamento conforme as opções do lote
       const tc = turmas.find((t) => t.aceita_cartao);
+      $('#opcao-cartao').classList.toggle('oculto', !tc);   // lote só PIX: nem mostra o cartão
       const soPix = turmas.filter((t) => !t.aceita_cartao).map((t) => (t.tipo === 'diarias' ? 'diárias' : t.nome.split(' — ')[0].toLowerCase()));
       $('#nota-pagamento').innerHTML = `💡 <strong>${soPix.length ? `${esc(soPix.join(', ').replace(/, ([^,]*)$/, ' e $1'))}: pagamento somente via PIX.` : ''}</strong> `
         + (tc ? `Cartão só no pacote de ${esc(tc.nome.split(' — ')[0].toLowerCase())}${tc.entrada_pix ? ` (${brl(tc.valor_cartao)}: entrada de ${brl(tc.entrada_pix)} no PIX + ${brl(tc.valor_cartao - tc.entrada_pix)} no cartão)` : ''}.` : '');
+      if (!tc) $('#nota-pagamento').innerHTML = '💡 <strong>Pagamento somente via PIX.</strong>';
       $('#edicao').textContent = g.lote_titulo;
       $('#periodo').textContent = `${C.periodo} · Crianças de ${g.idade_min} a ${g.idade_max} anos`;
       // nascimento permitido: idade entre mínimo e máximo na data de início
@@ -424,6 +456,11 @@
     if (['forma_pagamento', 'turma'].includes(e.target.name) || e.target.closest('#dias')) atualizarPagamento();
   });
 
+  $('#aulas').addEventListener('change', (e) => {
+    lotePedido = e.target.value || null;
+    carregarTurmas();
+  });
+
   $('#form-inscricao').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target, btn = f.querySelector('button[type=submit]');
@@ -455,6 +492,7 @@
       $('#link-whatsapp').href = linkWhatsapp(i.id);
       consultaAtual = { id: i.id, telefone: i.responsavel_telefone };
       f.reset();
+      if (linkPersonal) lotePedido = null;
       atualizarPagamento();
       $('#sec-inscrever').classList.add('oculto');
       $('#sec-sucesso').classList.remove('oculto');
@@ -471,6 +509,7 @@
 
   function novaInscricao() {
     $('#form-inscricao').reset();
+    if (linkPersonal) { lotePedido = null; carregarTurmas(); }
     atualizarPagamento();
     mostrarAba('inscrever');
   }
@@ -544,6 +583,8 @@
   });
 
   aplicarConfig();
+  $('#bloco-aulas').classList.toggle('oculto', !linkPersonal);
+  $('#aulas').required = linkPersonal;
   carregarTurmas();
 </script>
 </body>
