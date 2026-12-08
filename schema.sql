@@ -1028,3 +1028,6 @@ begin
   );
 end;
 $$;
+
+-- Venda normal também passa a ser somente PIX (08/12/2026)
+update public.lotes set aceita_cartao = false where id = 'normal';

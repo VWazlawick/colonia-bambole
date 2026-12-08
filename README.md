@@ -30,7 +30,7 @@ pode continuar usando o arquivo antigo (o GitHub Pages guarda cache por até 10 
 | Lote | Período | 1 semana | 2 semanas (PIX) | 2 semanas (cartão) | Diárias | Vagas |
 |---|---|---|---|---|---|---|
 | Pré-venda | até 12/11/2026 12h | R$ 380 | R$ 700 | R$ 700 (via WhatsApp) | — | 30 |
-| Venda normal | a partir de 12/11/2026 12h | R$ 430 | R$ 800 | R$ 860 = R$ 430 PIX + R$ 430 cartão | R$ 100/dia; 3+ dias R$ 90/dia | sem limite |
+| Venda normal | a partir de 12/11/2026 12h | R$ 430 | R$ 800 | — (somente PIX desde 08/12/2026) | R$ 100/dia; 3+ dias R$ 90/dia | sem limite |
 
 - O endereço principal mostra sozinho o lote em vigor. `?lote=normal` (ou `?lote=pre-venda`) abre um lote específico; antes de abrir, mostra a data e bloqueia o envio.
 - Diárias: os 10 dias úteis da colônia (tabela `dias_colonia`); somente PIX.
@@ -46,7 +46,7 @@ O sistema não confere se a criança é mesmo aluna: no painel, filtre pelo lote
 
 ## Pagamento
 - **PIX:** o responsável paga e anexa o comprovante (foto ou PDF, até 5 MB) na própria inscrição — sem comprovante, a inscrição não é aceita. Com o comprovante, o pagamento **já entra confirmado** e a inscrição fica *Pago*. O comprovante continua disponível no painel (📎); se algum for inválido, exclua aquele pagamento e a inscrição volta a ficar em aberto.
-- **Cartão:** só no pacote de **2 semanas** (1 semana e diárias: somente PIX — regra no banco, coluna `turmas.aceita_cartao`). Na venda normal, a entrada de R$ 430 é paga no PIX com comprovante na própria inscrição (`precos.entrada_pix`). A inscrição fica *Contato pendente* até o cartão ser pago e o responsável é orientado a chamar a equipe no WhatsApp. Depois de receber, no painel: filtre **Contato pendente** → abra a inscrição → **✔ Recebido no crédito** (ou **no débito**). A inscrição passa para *Pago*.
+- **Cartão:** desativado em 08/12/2026 em todos os links abertos (`lotes.aceita_cartao = false`). Inscrições antigas no cartão continuam como estavam: ficam *Contato pendente* até o cartão ser pago e o responsável é orientado a chamar a equipe no WhatsApp. Depois de receber, no painel: filtre **Contato pendente** → abra a inscrição → **✔ Recebido no crédito** (ou **no débito**). A inscrição passa para *Pago*.
 - Os comprovantes ficam no Supabase Storage (bucket privado `comprovantes`); só administradores conseguem abrir.
 
 ## Onde mudar cada coisa
